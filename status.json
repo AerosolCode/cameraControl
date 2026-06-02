@@ -1,0 +1,8 @@
+{
+  "state": "idle",
+  "is_recording": false,
+  "current_command_id": null,
+  "last_completed_command_id": "20260512_154825_558",
+  "last_error": null,
+  "updated_at": "2026-05-12T15:48:31"
+}
