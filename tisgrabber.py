@@ -143,7 +143,8 @@ def declareFunctions(ic):
                                    ctypes.py_object]
 
     #                                                                     hGrabber         hMemBuffer        framenumber     userdata
-    ic.FRAMEREADYCALLBACKEX = ctypes.CFUNCTYPE(ctypes.c_void_p,  ctypes.POINTER(HGRABBER), ctypes.c_void_p, ctypes.c_ulong, ctypes.py_object)
+    # FRAME_READY_CALLBACK_EX returns void in tisgrabber.h.
+    ic.FRAMEREADYCALLBACKEX = ctypes.CFUNCTYPE(None, ctypes.POINTER(HGRABBER), ctypes.c_void_p, ctypes.c_ulong, ctypes.py_object)
     ic.IC_SetFrameReadyCallbackEx.argtypes = [ctypes.POINTER(HGRABBER),
                                    ic.FRAMEREADYCALLBACKEX,
                                    ctypes.py_object]
@@ -161,13 +162,14 @@ def declareFunctions(ic):
 
     ic.IC_MemBufferGetIndex.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int)]
     ic.IC_GetMemBuffer.argtypes = [ctypes.POINTER(HGRABBER), ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)]
+    ic.IC_ReleaseMemBuffer.argtypes = [ctypes.POINTER(ctypes.c_void_p)]
 
     ic.IC_GetMemBufferDescription.argtypes = [ctypes.c_void_p, 
                                               ctypes.POINTER(ctypes.c_int),
                                               ctypes.POINTER(ctypes.c_int),
                                               ctypes.POINTER(ctypes.c_int)
                                             ]
-    ic.IC_MemBufferGetDataPtr.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_char_p)]                            
+    ic.IC_MemBufferGetDataPtr.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
 
 def T(instr):
     ''' Helper function

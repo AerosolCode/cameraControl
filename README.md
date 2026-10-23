@@ -1,6 +1,6 @@
 # TIS Camera Capture Controller
 
-A Python tool that controls an **The Imaging Source (TIS)** camera (e.g. `DMK 37BUX287`) through a **file-based command queue**. Just drop a JSON file into the `commands/` folder to trigger a capture, allowing loosely coupled integration from external processes (a GUI, a program in another language, a batch script, etc.).
+A Python tool that controls an **The Imaging Source (TIS)** camera (e.g. `DMK 37BUX287`) through a **file-based command queue**. Drop a JSON file into `<shared-root>/Camera/commands/` to trigger a capture, allowing loosely coupled integration from external processes (a GUI, a program in another language, a batch script, etc.).
 
 It calls `tisgrabber_x64.dll` via `ctypes`, collects frames in a ring buffer, and saves them as PNG files.
 
@@ -17,7 +17,7 @@ It calls `tisgrabber_x64.dll` via `ctypes`, collects frames in a ring buffer, an
 - Windows (uses the DirectShow-based `tisgrabber`)
 - Python 3.x
 - The Imaging Source camera driver (IC Imaging Control / device driver)
-- `tisgrabber_x64.dll` (shipped with the TIS SDK; **not** included in this repository)
+- `tisgrabber_x64.dll` and `TIS_UDSHL11_x64.dll` (from the TIS SDK; **not** included in this repository), with a matching 64-bit Python installation
 
 ### Python packages
 
@@ -34,20 +34,34 @@ pip install opencv-python numpy
 ├── main.py            # Command-watching loop (entry point)
 ├── cameraControl.py   # Camera control (CameraSession class)
 ├── tisgrabber.py      # ctypes wrapper for tisgrabber_x64.dll (provided by TIS)
-├── tisgrabber_x64.dll # TIS DLL (place it yourself)
-├── commands/          # Input folder where capture commands (*.json) are placed
-├── processing/        # Commands currently being processed
-├── done/              # Successfully completed commands
-├── error/             # Failed commands
-└── status.json        # Current state (auto-generated)
+├── cameraControl/
+│   └── main.py         # Compatibility launcher for root-level main.py
+├── tisgrabber_x64.dll  # TIS DLL (place it yourself)
+└── TIS_UDSHL11_x64.dll # TIS dependency (place it yourself)
 ```
 
-Folders such as `commands` are created automatically when `main.py` starts. Captured PNGs are moved together into a folder named `YYYYMMDD_HHMMSS`.
+This directory is the Git repository root and contains the maintained source. `cameraControl/main.py` only forwards legacy launches to the root-level entry point.
+
+Runtime data lives separately under the shared root:
+
+```text
+<shared-root>/Camera/
+├── commands/          # Input JSON commands
+├── processing/        # Commands currently being processed
+├── done/              # Successfully completed commands
+├── error/             # Failed or interrupted commands
+├── recordings/        # PNGs and capture.json metadata, grouped by command ID
+├── status.json        # Current state
+├── cameraControl.log  # Rotating service log
+└── cameraControl.lock # Prevents simultaneous service instances
+```
+
+These runtime directories are created automatically when `main.py` starts. See Configuration for the shared-root location.
 
 ## Setup
 
 1. Clone or download this repository
-2. Copy `tisgrabber_x64.dll` from the TIS SDK into the same folder as `main.py`
+2. Copy `tisgrabber_x64.dll` and `TIS_UDSHL11_x64.dll` from the TIS SDK into the same folder as the root-level `main.py`
 3. Connect the camera and make sure the TIS driver is installed
 4. Install the dependencies
 
@@ -61,11 +75,13 @@ pip install opencv-python numpy
 python main.py
 ```
 
-On startup it prints `standby...` and enters a standby state, watching the `commands/` folder. To capture, drop a JSON file into `commands/`.
+When idle, it prints `standby...` and watches `<shared-root>/Camera/commands/`. To capture, publish a JSON command there. Write to a temporary filename such as `001.json.tmp`, then rename it to `001.json` after writing is complete.
+
+To check Python dependencies and SDK loading without capturing images, run `python main.py --self-test`.
 
 ### Command example
 
-`commands/001.json`:
+`<shared-root>/Camera/commands/001.json`:
 
 ```json
 {
@@ -76,13 +92,13 @@ On startup it prints `standby...` and enters a standby state, watching the `comm
 
 | type | Behavior |
 | --- | --- |
-| `record` | Captures the configured number of frames into the ring buffer and saves them as numbered PNGs |
-| `stop` | Does nothing and returns to standby |
-| `shutdown` | Exits the program |
+| `record` | Captures `bufferSize` frames and saves `bufferSize - 1` numbered PNGs, leaving one ring-buffer slot unused |
+| `stop` | Interrupts an active capture or image-saving operation; acknowledges the command when idle. The service keeps running |
+| `shutdown` | Exits the program when the command reaches the queue processor; does not interrupt an active recording |
 
 You can also stop the program safely with `Ctrl+C` (the grabber is released on exit).
 
-### Checking state (status.json)
+### Checking state (`<shared-root>/Camera/status.json`)
 
 ```json
 {
@@ -99,6 +115,14 @@ You can also stop the program safely with `Ctrl+C` (the grabber is released on e
 
 ## Configuration
 
+The shared root is selected in this order:
+
+1. The `ESI_SUITE_ROOT` environment variable.
+2. The first nonempty, non-comment line of `shared-root.txt` beside the root-level `main.py` (or the packaged executable).
+3. `%PUBLIC%\Documents\ESIControlSuite` by default, normally `C:\Users\Public\Documents\ESIControlSuite`.
+
+Relative configured paths are resolved from the application directory. The service uses the `Camera` subdirectory of this root. Point command producers at the same location; legacy queue folders inside the repository are not read. Local configuration, vendor DLLs, and runtime data are excluded from Git.
+
 Capture parameters can be changed at the top of `cameraControl.py`.
 
 ```python
@@ -113,18 +137,18 @@ bufferSize    = 200              # Ring buffer size (frames per capture)
 ## How it works
 
 1. On startup the device is opened and exposure, gain, and format are configured. The callback and ring buffer are also registered once.
-2. It enters a standby loop that watches `commands/*.json`.
+2. It enters a standby loop that watches `<shared-root>/Camera/commands/*.json`.
 3. When a command is detected it is moved to `processing/`. For `record`, live mode starts and `bufferSize` frames are collected into the ring buffer.
-4. When capture finishes, live mode stops and the images are saved as numbered PNGs (`0000.png`, ...).
-5. The command is moved to `done/` (or `error/` on failure) and the PNGs are moved together into a timestamped folder.
+4. When capture finishes, live mode stops and `bufferSize - 1` images are saved as numbered PNGs (`0000.png`, ...) in `recordings/<command-id>.partial/`.
+5. On success, `capture.json` metadata is written, the recording directory is renamed to `recordings/<command-id>/`, and the command moves to `done/`. Names are sanitized and a timestamp is added on collisions. Failed or interrupted recording commands move to `error/`; incomplete `.partial` directories remain for diagnosis. A `stop` command that interrupted recording moves to `done/`.
 6. It returns to standby and waits for the next command.
 
 ## Notes / Troubleshooting
 
 - The `IC_SetContinuousMode` argument in `tisgrabber.dll` has its `0`/`1` swapped; this code passes `0` to mean "continuous mode ON".
 - `IC_ReleaseGrabber` takes a `HGRABBER**`, so the handle must be passed with `ctypes.byref(...)`.
-- If a capture never starts and the program hangs, check `state` in `status.json` (if it stays at `recording`, suspect the live/ring-buffer side; if it stays at `idle`, suspect command detection).
-- Old commands left in `commands/` or `done/` can trigger unintended processing right after startup, so clean them up as needed.
+- Check `state` and `last_error` in `<shared-root>/Camera/status.json`, and inspect `cameraControl.log` in the same directory. Frame acquisition has a timeout; the service reports camera failures and can retry camera initialization on the next recording command.
+- Commands left in the shared `Camera/commands/` queue are processed on startup. Commands in `done/` are archived and are not reprocessed. Files left in `processing/` after an interrupted run are moved to `error/` on startup.
 
 
 `tisgrabber.py` and `tisgrabber_x64.dll` are provided by The Imaging Source; follow their respective distribution terms.

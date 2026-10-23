@@ -158,3 +158,27 @@ cython_debug/
 #  and can be added to the global gitignore or merged into this file.  For a more nuclear
 #  option (not recommended) you can uncomment the following to ignore the entire idea folder.
 #.idea/
+
+# Camera service runtime data
+/commands/
+/processing/
+/done/
+/error/
+/recordings/
+/status.json
+/cameraControl.lock
+/cameraControl.log*
+/tmp_*.json
+
+# Machine-specific configuration and vendor libraries
+/shared-root.txt
+/device.xml
+*.dll
+
+# Local repository migration backups and tooling
+/.repository-backup/
+/.agents/
+/.codex/
+
+# Keep the maintained PyInstaller build definition
+!/CameraControlService.spec
