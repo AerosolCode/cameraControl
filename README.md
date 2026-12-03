@@ -134,6 +134,38 @@ gainValue     = 15.0             # Gain
 bufferSize    = 200              # Ring buffer size (frames per capture)
 ```
 
+### Optional retry and local fallback (`camera-retry.json`) — 撮り直しと退避（任意）
+
+Without this file the service behaves exactly as before: one attempt per `record` command, and a failure moves the command to `error/`.
+このファイルがなければ今と同じ動き（1 回だけ撮り、失敗はその命令を `error/` へ）。
+
+Place `camera-retry.json` beside `main.py` (or the packaged executable):
+
+```json
+{
+  "retryCount": 2,
+  "retryDelaySec": 2.0,
+  "fallbackDir": "D:/CameraBackup"
+}
+```
+
+- `retryCount`：記録が例外で失敗したとき（保存先に書けない、カメラが使用中・応答しないなど）、カメラを開き直して撮り直す回数（既定 0）。
+- `retryDelaySec`：撮り直す前に待つ時間 [s]（既定 2）。
+- `fallbackDir`：それでも失敗したら、このフォルダーに 1 回撮る（既定 なし）。
+- すべて失敗したときだけ、今と同じく `error/` に移し、`status.json` を `error` にする。`stop` 命令による中断は撮り直さない。
+- 有効なときは、保存した場所と試した回数を `done/<command-id>.result.json`、`capture.json` の `save`、`status.json` の `recording_directory`（退避先なら絶対パス）に書く。
+- 失敗した試みの `.partial` フォルダーは調査用に残る。
+
+## Tests — 機器なしの確認用テスト
+
+```
+python -m unittest discover -s tests -v
+```
+
+カメラ（`cameraControl`）と DLL（`tisgrabber`）を偽物に差し替え、共有フォルダーは一時フォルダーに作って `main.main()` を動かす。
+カメラ・OpenCV・TIS SDK は不要。設定ファイルがないときは今と同じ動き（成功は `done/`、失敗は 1 回で `error/`）であること、
+撮り直し・退避・すべて失敗のときの `error/`・`stop` で撮り直さないこと・設定の読み込みを確かめる。
+
 ## How it works
 
 1. On startup the device is opened and exposure, gain, and format are configured. The callback and ring buffer are also registered once.

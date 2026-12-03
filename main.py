@@ -14,6 +14,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 import cameraControl
+import record_retry
 import tisgrabber as tis
 
 
@@ -262,6 +263,11 @@ def main():
         directory.mkdir(parents=True, exist_ok=True)
     configure_logging()
     LOGGER.info("Shared data root: %s", SHARED_ROOT)
+    # Optional retry/fallback (camera-retry.json next to the app). Without the
+    # file nothing changes: one attempt, and a failure goes to error/ as before.
+    retry_settings = record_retry.load_settings(APP_DIR / record_retry.SETTINGS_FILE, LOGGER)
+    if retry_settings.enabled:
+        LOGGER.info("Recording retry/fallback enabled: %s", retry_settings)
 
     instance_lock = acquire_instance_lock()
     session = None
@@ -333,7 +339,7 @@ def main():
                 command_type = command["type"]
 
                 if command_type == "record":
-                    if session is None:
+                    if session is None and not retry_settings.enabled:
                         session = cameraControl.CameraSession(ic)
 
                     write_status(
@@ -359,7 +365,34 @@ def main():
                         claimed_stop[0] = claimed
                         return True
 
-                    image_count = session.record(partial_dir, stop_requested)
+                    retry_result = None
+                    if retry_settings.enabled:
+                        holder = record_retry.SessionHolder(session)
+                        first_paths = [(final_dir, partial_dir)]
+
+                        def primary_paths():
+                            # First attempt uses the paths chosen above; retries get fresh names.
+                            if first_paths:
+                                return first_paths.pop()
+                            return new_recording_paths(command_id)
+
+                        try:
+                            retry_result = record_retry.record_with_retry(
+                                holder,
+                                lambda: cameraControl.CameraSession(ic),
+                                command_id,
+                                primary_paths,
+                                stop_requested,
+                                retry_settings,
+                                LOGGER,
+                            )
+                        finally:
+                            session = holder.session
+                        final_dir = retry_result.final_dir
+                        partial_dir = retry_result.partial_dir
+                        image_count = retry_result.image_count
+                    else:
+                        image_count = session.record(partial_dir, stop_requested)
 
                     metadata = {
                         "command": command,
@@ -371,6 +404,8 @@ def main():
                         "image_count": image_count,
                         "completed_at": datetime.now().isoformat(timespec="milliseconds"),
                     }
+                    if retry_result is not None:
+                        metadata["save"] = retry_result.describe()
                     atomic_write_json(partial_dir / "capture.json", metadata)
                     os.replace(partial_dir, final_dir)
 
@@ -378,7 +413,11 @@ def main():
                     write_status(
                         "idle",
                         last_completed_command_id=command_id,
-                        recording_directory=str(final_dir.relative_to(DATA_DIR)),
+                        recording_directory=(
+                            record_retry.display_path(final_dir, DATA_DIR)
+                            if retry_result is not None
+                            else str(final_dir.relative_to(DATA_DIR))
+                        ),
                         image_count=image_count,
                     )
                     LOGGER.info(
@@ -411,6 +450,8 @@ def main():
                     print(
                         f"Warning: processed command file disappeared: {command_path}"
                     )
+                if command_type == "record" and retry_result is not None:
+                    record_retry.write_result(DONE, archived, command_id, retry_result, LOGGER)
 
             except InterruptedError as exc:
                 LOGGER.info("Recording command %s was stopped", command_id)
